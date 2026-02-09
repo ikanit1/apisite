@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Каталог товаров B2B</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <!-- Animated Background Elements -->
+    <div class="starfield" id="starfield"></div>
+    <div class="glow-line"></div>
+    <div class="matrix-code" id="matrixCode"></div>
+    <header class="header">
+        <div class="container">
+            <h1>Каталог товаров B2B</h1>
+            <div class="header-actions">
+                <button class="btn-action btn-cart" id="cartToggle" type="button" aria-label="Корзина">
+                    <span>🛒</span> Корзина <span class="cart-badge" id="cartBadge">0</span>
+                </button>
+                <button class="btn-action btn-secondary" id="resetFiltersHeader">
+                    <span>🔄</span> Сбросить фильтр
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Герой: слева — изображение товара, справа — поток кода, в центре — растворение -->
+    <section class="hero" id="hero" aria-label="Популярные товары">
+        <div class="hero-bg">
+            <div class="hero-image-side" id="heroImageSide">
+                <img id="heroImage" src="" alt="" loading="eager">
+            </div>
+            <div class="hero-glow"></div>
+            <div class="hero-code-side" id="heroCodeSide"></div>
+        </div>
+        <div class="hero-overlay"></div>
+    </section>
+
+    <div class="container">
+        <div class="filters">
+            <div class="filter-row">
+                <div class="filter-group">
+                    <label for="categorySelect">Категории</label>
+                    <select id="categorySelect">
+                        <option value="">Выберите категорию</option>
+                        <option value="ip-cameras">IP видеокамеры</option>
+                        <option value="ip-recorders">IP видеорегистраторы</option>
+                        <option value="hd-cameras">HD видеокамеры</option>
+                        <option value="hd-recorders">HD видеорегистраторы</option>
+                        <option value="poe-switches">PoE коммутаторы</option>
+                        <option value="monitors">Мониторы</option>
+                        <option value="hdd">Жесткие диски</option>
+                        <option value="cable">Кабель UTP</option>
+                        <option value="wifi-bridges">Радиомосты Wi-Fi</option>
+                        <option value="intercoms">Видеодомофоны</option>
+                        <option value="wifi-ap">Wi-Fi точки доступа</option>
+                        <option value="rj45">RJ45 аксессуары</option>
+                        <option value="switches">Коммутаторы без PoE</option>
+                    </select>
+                </div>
+                <div class="filter-group">
+                    <label for="brandSelect">Бренды</label>
+                    <select id="brandSelect">
+                        <option value="">Все бренды</option>
+                    </select>
+                </div>
+                <div class="filter-group filter-search">
+                    <label for="searchInput">Поиск</label>
+                    <div class="search-wrapper">
+                        <input type="text" id="searchInput" placeholder="Поиск...">
+                        <button id="searchButton" class="btn-search">
+                            <span>🔍</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="category-tags" id="categoryTags">
+                <button class="category-tag" data-category="ip-cameras">IP видеокамеры</button>
+                <button class="category-tag" data-category="ip-recorders">IP видеорегистраторы</button>
+                <button class="category-tag" data-category="hd-cameras">HD видеокамеры</button>
+                <button class="category-tag" data-category="hd-recorders">HD видеорегистраторы</button>
+                <button class="category-tag" data-category="poe-switches">PoE коммутаторы</button>
+                <button class="category-tag" data-category="monitors">Мониторы</button>
+                <button class="category-tag" data-category="hdd">Жесткие диски</button>
+                <button class="category-tag" data-category="cable">Кабель UTP</button>
+                <button class="category-tag" data-category="wifi-bridges">Радиомосты Wi-Fi</button>
+                <button class="category-tag" data-category="intercoms">Видеодомофоны</button>
+                <button class="category-tag" data-category="wifi-ap">Wi-Fi точки доступа</button>
+                <button class="category-tag" data-category="rj45">RJ45 аксессуары</button>
+                <button class="category-tag" data-category="switches">Коммутаторы без PoE</button>
+            </div>
+        </div>
+
+        <div id="loading" class="loading">
+            <div class="spinner"></div>
+            <p>Загрузка товаров...</p>
+        </div>
+
+        <div id="error" class="error" style="display: none;">
+            <p>❌ Ошибка загрузки данных. Попробуйте обновить страницу.</p>
+        </div>
+
+        <div id="productsGrid" class="products-grid"></div>
+
+        <div id="noResults" class="no-results" style="display: none;">
+            <p>😔 Товары не найдены</p>
+        </div>
+    </div>
+
+    <!-- Модальное окно карточки товара: описание, характеристики, галерея -->
+    <div id="productModal" class="product-modal" aria-hidden="true">
+        <div class="product-modal-backdrop"></div>
+        <div class="product-modal-box">
+            <button type="button" class="product-modal-close" aria-label="Закрыть">&times;</button>
+            <div id="productModalContent" class="product-modal-content">
+                <div class="product-modal-loading">Загрузка...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Панель корзины -->
+    <div id="cartPanel" class="cart-panel" aria-hidden="true">
+        <div class="cart-panel-backdrop"></div>
+        <div class="cart-panel-box">
+            <div class="cart-panel-header">
+                <h2>Корзина</h2>
+                <button type="button" class="cart-panel-close" id="cartPanelClose" aria-label="Закрыть">&times;</button>
+            </div>
+            <div id="cartList" class="cart-list"></div>
+            <div class="cart-panel-footer">
+                <div class="cart-total">Итого: <span id="cartTotalSum">0</span> ₸</div>
+                <button type="button" class="btn-action btn-success btn-block" id="cartCheckout">Оформить заказ</button>
+            </div>
+        </div>
+    </div>
+
+    <footer class="footer">
+        <div class="container">
+            <p>B2B Products API &copy; 2026</p>
+        </div>
+    </footer>
+
+    <script src="/static/script.js"></script>
+</body>
+</html>
