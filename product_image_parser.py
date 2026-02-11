@@ -104,29 +104,6 @@ def save_parser_cache():
         logger.warning(f"Не удалось сохранить кэш парсера: {e}")
 
 
-def normalize_model_name(model: str) -> str:
-    """
-    Нормализует название модели для лучшего сопоставления
-    
-    Args:
-        model: Название модели товара
-        
-    Returns:
-        Нормализованное название модели
-    """
-    if not model:
-        return ""
-    
-    # Убираем лишние пробелы и приводим к верхнему регистру
-    normalized = model.strip().upper()
-    
-    # Убираем специальные символы, которые могут мешать сопоставлению
-    # Но сохраняем дефисы и слеши, так как они могут быть частью модели
-    normalized = re.sub(r'\s+', '', normalized)  # Убираем все пробелы
-    
-    return normalized
-
-
 def is_model_processed(model: str) -> bool:
     """Проверяет, обработан ли уже товар с этой моделью"""
     normalized = normalize_model_name(model)
@@ -158,15 +135,6 @@ def is_page_processed(page: int) -> bool:
 def mark_page_processed(page: int):
     """Помечает страницу как обработанную"""
     _parser_cache["processed_pages"].add(page)
-
-
-# Инициализация: загружаем кэш при импорте модуля (после определения всех функций)
-def _init_parser_cache():
-    """Инициализирует кэш парсера при импорте модуля"""
-    load_parser_cache()
-
-# Вызываем инициализацию при импорте
-_init_parser_cache()
 
 
 def normalize_image_url(url: str) -> Optional[str]:
@@ -1106,6 +1074,29 @@ def parse_catalog(max_pages: Optional[int] = None, skip_processed: bool = True) 
     save_parser_cache()
     
     return all_products_images
+
+
+def normalize_model_name(model: str) -> str:
+    """
+    Нормализует название модели для лучшего сопоставления
+    
+    Args:
+        model: Название модели товара
+        
+    Returns:
+        Нормализованное название модели
+    """
+    if not model:
+        return ""
+    
+    # Убираем лишние пробелы и приводим к верхнему регистру
+    normalized = model.strip().upper()
+    
+    # Убираем специальные символы, которые могут мешать сопоставлению
+    # Но сохраняем дефисы и слеши, так как они могут быть частью модели
+    normalized = re.sub(r'\s+', '', normalized)  # Убираем все пробелы
+    
+    return normalized
 
 
 def download_images_for_products(products_images: Dict[str, List[str]], download_immediately: bool = True) -> Dict[str, int]:

@@ -9,7 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel
 from b2b_client import B2BClient
 from models import ProductsResponse, Product, HealthResponse
-from utils import model_to_foldername, get_clean_id
+from utils import model_to_foldername, get_clean_id, normalize_model_for_fs
 from config import UPDATE_INTERVAL_MINUTES, IMAGE_PARSER_ENABLED, IMAGE_PARSER_MAX_PAGES, IMAGE_PARSER_STARTUP_DELAY
 import json
 import time
@@ -54,10 +54,11 @@ def _folder_candidates_for_model(model: str):
     if not model or not isinstance(model, str):
         return []
     model = model.strip()
+    norm = normalize_model_for_fs(model)
     # Где в названии идёт «/» — ищем папку с «_» или «-» вместо «/»
     candidates = [
-        model.replace("/", "_"),
-        model.replace("/", "-"),
+        norm.replace("/", "_"),
+        norm.replace("/", "-"),
         model_to_foldername(model),
     ]
     seen = set()
@@ -85,7 +86,7 @@ def _portal_folder_for_model(model: str):
     # 2) «Слепое» сопоставление по clean_id
     if not _clean_id_to_portal_folder:
         _build_clean_id_portal_index()
-    cid = get_clean_id(model)
+    cid = get_clean_id(normalize_model_for_fs(model))
     folder_name = _clean_id_to_portal_folder.get(cid) if cid else None
     if folder_name:
         portal_dir = PORTAL_EXPORT_DIR / folder_name
@@ -108,12 +109,12 @@ def _find_product_by_model(products: list, model: str) -> Optional[dict]:
             continue
         if m.lower() == model.lower():
             return p
-    cid = get_clean_id(model)
+    cid = get_clean_id(normalize_model_for_fs(model))
     if not cid:
         return None
     for p in products:
         m = (p.get("model") or "").strip()
-        if m and get_clean_id(m) == cid:
+        if m and get_clean_id(normalize_model_for_fs(m)) == cid:
             return p
     return None
 
@@ -252,6 +253,127 @@ async def run_image_parser_background():
         image_parser_state["running"] = False
 
 
+# Фоновые задачи парсера портала (чтобы не терять ссылку)
+_portal_parser_tasks: set = set()
+_portal_parser_started_at: Optional[float] = None  # time.time() при старте
+_portal_parser_log_buffer: list = []  # последние сообщения (max 500)
+_PORTAL_PARSER_LOG_MAX = 500
+
+
+class _PortalParserLogHandler(logging.Handler):
+    """Пишет логи парсера в буфер для просмотра в админке."""
+    def emit(self, record):
+        try:
+            msg = self.format(record)
+            _portal_parser_log_buffer.append(msg)
+            while len(_portal_parser_log_buffer) > _PORTAL_PARSER_LOG_MAX:
+                _portal_parser_log_buffer.pop(0)
+        except Exception:
+            pass
+
+
+def _run_portal_parser_subprocess(start_page: int, end_page: int) -> bool:
+    """Запуск portal_parser_cannon.py через subprocess (fallback)."""
+    import subprocess
+    import sys
+    base = Path(__file__).resolve().parent
+    parser_script = base / "portal_parser_cannon.py"
+    if not parser_script.exists():
+        logger.error(f"Файл {parser_script} не найден")
+        return False
+    process = subprocess.Popen(
+        [sys.executable, str(parser_script), "--start", str(start_page), "--end", str(end_page)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=str(base),
+    )
+    logger.info(f"Парсер запущен через subprocess (PID: {process.pid})")
+    return True
+
+
+def _portal_parser_done_callback(task):
+    global _portal_parser_started_at
+    _portal_parser_tasks.discard(task)
+    if not _portal_parser_tasks:
+        _portal_parser_started_at = None
+        cannon_logger = logging.getLogger("portal_parser_cannon")
+        for h in cannon_logger.handlers[:]:
+            if isinstance(h, _PortalParserLogHandler):
+                cannon_logger.removeHandler(h)
+                break
+
+
+async def run_portal_parser_cannon(
+    start_page: int = 1,
+    end_page: int = 116,
+    only_expected_folders: Optional[set] = None,
+):
+    """
+    Запускает парсер портала (portal_parser_cannon).
+    Если задан only_expected_folders, парсер обрабатывает только товары с этими именами папок (режим «недостающие»).
+    """
+    global _portal_parser_started_at
+    try:
+        from portal_parser_cannon import run_cannon
+        _portal_parser_started_at = time.time()
+        cannon_logger = logging.getLogger("portal_parser_cannon")
+        handler = _PortalParserLogHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+        cannon_logger.addHandler(handler)
+        task = asyncio.create_task(run_cannon(start_page, end_page, only_expected_folders))
+        _portal_parser_tasks.add(task)
+        task.add_done_callback(_portal_parser_done_callback)
+        mode = f"только недостающие ({len(only_expected_folders)} шт.)" if only_expected_folders else f"страницы {start_page}-{end_page}"
+        logger.info(f"Запуск portal_parser_cannon в процессе: {mode}")
+        return True
+    except ImportError as e:
+        if only_expected_folders:
+            logger.error("Режим «недостающие» требует запуска в процессе: %s", e)
+            return False
+        logger.warning(f"Импорт portal_parser_cannon не удался: {e}, запуск через subprocess")
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, _run_portal_parser_subprocess, start_page, end_page)
+    except Exception as e:
+        logger.error(f"Ошибка запуска portal_parser_cannon: {e}")
+        return False
+
+
+# Глобальная переменная для отслеживания последнего запуска парсера
+_portal_parser_last_run_date = None
+
+async def schedule_nightly_parser():
+    """Планировщик автозапуска парсера каждую ночь 00:00-02:00"""
+    import datetime
+    global _portal_parser_last_run_date
+    
+    while True:
+        try:
+            now = datetime.datetime.now()
+            today = now.date()
+            
+            # Проверяем, находимся ли мы в окне 00:00-02:00
+            if now.hour >= 0 and now.hour < 2:
+                # Запускаем парсер только если он еще не запущен сегодня
+                if _portal_parser_last_run_date != today:
+                    logger.info(f"Автозапуск portal_parser_cannon (ночной режим, {now.strftime('%Y-%m-%d %H:%M')})")
+                    await run_portal_parser_cannon(1, 116)
+                    _portal_parser_last_run_date = today
+            else:
+                # Если вышли из окна 00:00-02:00, сбрасываем флаг для следующей ночи
+                if _portal_parser_last_run_date == today and now.hour >= 2:
+                    _portal_parser_last_run_date = None
+            
+            # Ждём 30 минут перед следующей проверкой (более точное отслеживание времени)
+            await asyncio.sleep(1800)
+        except asyncio.CancelledError:
+            logger.info("Планировщик автозапуска парсера остановлен")
+            break
+        except Exception as e:
+            logger.error(f"Ошибка в планировщике автозапуска: {e}")
+            await asyncio.sleep(1800)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifecycle events для приложения"""
@@ -267,9 +389,19 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Ошибка при загрузке данных при старте: {e}")
 
+    # Запускаем планировщик автозапуска парсера
+    parser_scheduler_task = asyncio.create_task(schedule_nightly_parser())
+    
     yield
     
     # Shutdown
+    # Останавливаем планировщик парсера
+    parser_scheduler_task.cancel()
+    try:
+        await parser_scheduler_task
+    except asyncio.CancelledError:
+        pass
+    
     # Отменяем задачу парсера если она еще выполняется
     if image_parser_state.get("task") and not image_parser_state["task"].done():
         logger.info("Остановка парсера изображений...")
@@ -320,6 +452,15 @@ async def root():
         </body>
     </html>
     """)
+
+
+@app.get("/checkout", response_class=HTMLResponse)
+async def checkout_page():
+    """Страница оформления заказа"""
+    html_file = static_dir / "checkout.html"
+    if html_file.exists():
+        return FileResponse(html_file)
+    raise HTTPException(status_code=404, detail="Checkout page not found")
 
 
 @app.get("/products", response_model=ProductsResponse)
@@ -514,7 +655,7 @@ async def get_products(
     )
 
 
-@app.get("/products/{model}", response_model=Product)
+@app.get("/products/{model:path}", response_model=Product)
 async def get_product_by_model(
     model: str,
     cached_data: dict = Depends(get_cached_data)
@@ -1021,9 +1162,90 @@ async def get_image_parser_status():
     }
 
 
+@app.get("/api/portal-parser/status")
+async def get_portal_parser_status():
+    """Статус парсера портала: работает ли, время старта."""
+    running = len(_portal_parser_tasks) > 0
+    started_at = None
+    if _portal_parser_started_at:
+        from datetime import datetime
+        started_at = datetime.fromtimestamp(_portal_parser_started_at).isoformat()
+    return {
+        "running": running,
+        "tasks_count": len(_portal_parser_tasks),
+        "started_at": started_at,
+    }
 
 
-@app.get("/api/products/{model}/detail")
+@app.get("/api/portal-parser/logs")
+async def get_portal_parser_logs(limit: int = 300):
+    """Последние строки лога парсера портала."""
+    n = min(max(1, limit), 500)
+    lines = list(_portal_parser_log_buffer[-n:])
+    return {"lines": lines, "total": len(_portal_parser_log_buffer)}
+
+
+@app.post("/api/portal-parser/stop")
+async def stop_portal_parser():
+    """Останавливает все запущенные задачи парсера портала."""
+    tasks = list(_portal_parser_tasks)
+    if not tasks:
+        return {"status": "ok", "message": "Парсер не запущен"}
+    for task in tasks:
+        task.cancel()
+    return {"status": "success", "message": f"Остановка {len(tasks)} задач парсера"}
+
+
+@app.post("/api/portal-parser/start-missing")
+async def start_portal_parser_missing(cached_data: dict = Depends(get_cached_data)):
+    """
+    Запускает парсер только для товаров без папки в portal_export.
+    Парсер ищет эти наименования в каталоге портала и создаёт папки.
+    """
+    missing = []
+    for p in cached_data.get("products", []):
+        model = (p.get("model") or "").strip()
+        if not model:
+            continue
+        if _portal_folder_for_model(model) is None:
+            missing.append({"expected_folder": model_to_foldername(model)})
+    if not missing:
+        return {"status": "ok", "message": "Нет недостающих папок", "count": 0}
+    try:
+        from portal_full_parser_browser import sanitize_foldername
+        only_folders = {sanitize_foldername(m["expected_folder"]) for m in missing}
+        success = await run_portal_parser_cannon(1, 116, only_expected_folders=only_folders)
+        if success:
+            return {
+                "status": "success",
+                "message": f"Парсер запущен для {len(only_folders)} недостающих папок",
+                "count": len(only_folders),
+            }
+        raise HTTPException(status_code=500, detail="Не удалось запустить парсер")
+    except ImportError as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка импорта: {e}")
+
+
+@app.post("/api/portal-parser/start")
+async def start_portal_parser(start_page: Optional[int] = 1, end_page: Optional[int] = 116):
+    """Запускает portal_parser_cannon.py"""
+    try:
+        success = await run_portal_parser_cannon(start_page or 1, end_page or 116)
+        if success:
+            return {
+                "status": "success",
+                "message": f"Парсер portal_parser_cannon запущен (страницы {start_page or 1}-{end_page or 116})"
+            }
+        else:
+            raise HTTPException(status_code=500, detail="Не удалось запустить парсер")
+    except Exception as e:
+        logger.error(f"Ошибка запуска portal_parser_cannon: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+
+@app.get("/api/products/{model:path}/detail")
 async def get_product_detail(
     model: str,
     cached_data: dict = Depends(get_cached_data),
@@ -1081,7 +1303,7 @@ async def get_product_detail(
     return result
 
 
-@app.get("/api/products/{model}/image")
+@app.get("/api/products/{model:path}/image")
 async def get_product_image(
     model: str,
     index: Optional[int] = None,
@@ -1128,7 +1350,7 @@ async def get_product_image(
                 logger.warning("Ошибка чтения portal_export изображения %s: %s", image_file, e)
 
     # 2. Локальные изображения из парсера (images/{model}/)
-    model_variants = [model_to_foldername(model), model.replace("/", "-"), model]
+    model_variants = [model_to_foldername(model), model.replace("/", "_"), model.replace("/", "-"), model]
     images_dir = None
     for model_variant in model_variants:
         test_dir = Path(__file__).parent / "images" / model_variant

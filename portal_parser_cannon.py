@@ -266,7 +266,16 @@ async def process_product(
             logger.info("Проверено/сохранено: %s товаров", len(parsed))
 
 
-async def run_cannon(start_page: int = START_PAGE, end_page: int = END_PAGE) -> None:
+async def run_cannon(
+    start_page: int = START_PAGE,
+    end_page: int = END_PAGE,
+    only_expected_folders: Optional[Set[str]] = None,
+) -> None:
+    """
+    Парсит каталог портала, создаёт папки в portal_export.
+    Если задан only_expected_folders (нормализованные имена папок), обрабатываются только
+    товары, чьё имя папки (sanitize_foldername(model|name)) входит в этот набор.
+    """
     cookies_list = ensure_cookies()
     if not cookies_list:
         logger.error("Не удалось получить куки. Завершение.")
@@ -274,6 +283,8 @@ async def run_cannon(start_page: int = START_PAGE, end_page: int = END_PAGE) -> 
 
     parsed = load_parsed()
     logger.info("Уже спарсено (пропуск): %s URL", len(parsed))
+    if only_expected_folders:
+        logger.info("Режим «только недостающие»: %s наименований", len(only_expected_folders))
 
     existing_items: List[Dict] = []
     if ITEMS_JSON_PATH.exists():
@@ -286,6 +297,15 @@ async def run_cannon(start_page: int = START_PAGE, end_page: int = END_PAGE) -> 
     all_items: List[Dict] = []
     sem = asyncio.Semaphore(CONCURRENCY)
     jar = cookies_to_httpx(cookies_list)
+
+    def should_process(entry: CatalogEntry) -> bool:
+        if entry.product_url and entry.product_url in parsed:
+            return False
+        if only_expected_folders is not None:
+            candidate = sanitize_foldername(entry.model or entry.name or "product")
+            if candidate not in only_expected_folders:
+                return False
+        return True
 
     async with httpx.AsyncClient(
         timeout=REQUEST_TIMEOUT,
@@ -305,7 +325,7 @@ async def run_cannon(start_page: int = START_PAGE, end_page: int = END_PAGE) -> 
             tasks = [
                 process_product(client, e, sem, parsed, all_items)
                 for e in entries
-                if not e.product_url or e.product_url not in parsed
+                if should_process(e)
             ]
             if tasks:
                 await asyncio.gather(*tasks)

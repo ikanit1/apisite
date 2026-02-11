@@ -5,6 +5,21 @@ import re
 import urllib.parse
 
 
+# Кириллические буквы, похожие на латинские (в артикулах часто ошибочно)
+_CYRILLIC_TO_LATIN = str.maketrans({
+    "Н": "H", "н": "h",  # DHI-NVR1104HS-P-S3/Н → /H
+    "А": "A", "а": "a", "В": "B", "Е": "E", "К": "K", "М": "M",
+    "О": "O", "о": "o", "Р": "P", "С": "C", "Т": "T", "Х": "X",
+})
+
+
+def normalize_model_for_fs(model: str) -> str:
+    """Нормализует модель для сопоставления с папками: кириллица → латиница."""
+    if not model or not isinstance(model, str):
+        return ""
+    return model.translate(_CYRILLIC_TO_LATIN)
+
+
 def get_clean_id(text: str) -> str:
     """
     «Слепое» сопоставление: только буквы и цифры, нижний регистр.
@@ -18,11 +33,12 @@ def get_clean_id(text: str) -> str:
 def model_to_foldername(model: str, max_len: int = 120) -> str:
     """
     Единое правило: модель из API/B2B (с / и др.) → имя папки в portal_export.
-    Недопустимые для FS символы [<>:"/\\|?*] заменяются на _. Пробелы схлопываются.
+    Недопустимые для FS символы [<>:"/\\|?*] заменяются на _. Кириллица → латиница.
     """
     if not model or not isinstance(model, str):
         return "product"
-    s = re.sub(r'[<>:"/\\|?*]', "_", model)
+    s = normalize_model_for_fs(model)
+    s = re.sub(r'[<>:"/\\|?*]', "_", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s[:max_len] if s else "product"
 

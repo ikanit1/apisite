@@ -24223,6 +24223,21 @@
         "https://complex.com.kz/image/catalog/catalog/PICTURE/CLP10-050-150-3.jpg",
         "https://complex.com.kz/image/cache/catalog/PICTURE/CLP10-050-150-3-360x360.jpg"
       ]
+    },
+    {
+      "model": "WI-PCMS328GF V2",
+      "name": "WI-PCMS328GF V2 PoE коммутатор",
+      "price": 185600120640,
+      "descr": "",
+      "category": "",
+      "image": [
+        "https://complex.com.kz/image/catalog/catalog/3132328423_1.png",
+        "https://complex.com.kz/image/catalog/catalog/318423_2.png",
+        "https://complex.com.kz/image/catalog/catalog/318423_3.png",
+        "https://complex.com.kz/image/cache/catalog/3132328423_1-360x360.png",
+        "https://complex.com.kz/image/cache/catalog/318423_2-360x360.png",
+        "https://complex.com.kz/image/cache/catalog/318423_3-360x360.png"
+      ]
     }
   ]
 }
